@@ -59,11 +59,11 @@ const LiveButton = ({
 
   useEffect(() => {
     const onKeyDown = (evt: KeyboardEvent) => {
-      if (evt.key !== shortcut) return;
+      if (!shortcut || evt.key !== shortcut) return;
       trigger();
     };
     const onKeyUp = (evt: KeyboardEvent) => {
-      if (evt.key !== shortcut) return;
+      if (!shortcut || evt.key !== shortcut) return;
       release();
     };
     addEventListener("keydown", onKeyDown);
@@ -89,21 +89,56 @@ const LiveButton = ({
 };
 
 type Phase = "ready" | "busy" | "active";
+type FacingMode = "environment" | "user";
 
 export const Live = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
 
-  const camPhase = useMut<Phase>("ready");
+  const streamRef = useRef<MediaStream | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const encoderRef = useRef<VideoEncoder | null>(null);
+  const decoderRef = useRef<VideoDecoder | null>(null);
 
-  let isStretching = useMut(false);
-  let isBreaking = useMut(false);
-  let isGliding = useMut(false);
-  let isKeyframing = useMut(false);
+  const camPhase = useMut<Phase>("ready");
+  const [facingMode, setFacingMode] = useState<FacingMode>("environment");
+
+  const isStretching = useMut(false);
+  const isBreaking = useMut(false);
+  const isGliding = useMut(false);
+  const isKeyframing = useMut(false);
   const stretchFactor = 4;
 
-  const start = async () => {
+  const stopCamera = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+    if (encoderRef.current) {
+      try {
+        encoderRef.current.close();
+      } catch {}
+      encoderRef.current = null;
+    }
+    if (decoderRef.current) {
+      try {
+        decoderRef.current.close();
+      } catch {}
+      decoderRef.current = null;
+    }
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => stopCamera();
+  }, []);
+
+  const start = async (mode: FacingMode = facingMode) => {
     camPhase.set("busy");
+    stopCamera();
 
     if (!canvasRef.current) throw new Error("no canvas");
     if (!videoRef.current) throw new Error("no video");
@@ -112,10 +147,12 @@ export const Live = () => {
 
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
-    facingMode: { ideal: "environment" },
-  },
+        facingMode: { ideal: mode },
+      },
       audio: true,
     });
+    streamRef.current = stream;
+
     video.srcObject = stream;
     await video.play();
     const width = video.videoWidth;
@@ -166,6 +203,8 @@ export const Live = () => {
       },
     });
     encoder.configure({ codec, width, height });
+    decoderRef.current = decoder;
+    encoderRef.current = encoder;
 
     // new VideoFrame(video) can return the raw, un-rotated coded buffer on mobile
     // (e.g. iOS reports landscape coded dims while video/track report portrait).
@@ -176,6 +215,7 @@ export const Live = () => {
 
     let firstFrame = true;
     const loop = () => {
+      if (encoderRef.current !== encoder) return;
       camCopyCtx.drawImage(video, 0, 0, width, height);
       const frame = new VideoFrame(camCopyCanvas, {
         timestamp: performance.now() * 1000,
@@ -186,10 +226,19 @@ export const Live = () => {
       if (isKeyframing.ref.current) isKeyframing.ref.current = false;
       frame.close();
       firstFrame = false;
-      requestAnimationFrame(loop);
+      rafRef.current = requestAnimationFrame(loop);
     };
     camPhase.set("active");
     loop();
+  };
+
+  const flipCamera = async () => {
+    const nextMode: FacingMode =
+      facingMode === "environment" ? "user" : "environment";
+    setFacingMode(nextMode);
+    if (camPhase.ref.current === "active") {
+      await start(nextMode);
+    }
   };
 
   const recPhase = useMut<Phase>("ready");
@@ -223,11 +272,11 @@ export const Live = () => {
 
     await output.start();
     let recTime = 0;
-    let currentTime = performance.now() / 1000;
+    const currentTime = performance.now() / 1000;
     let lastTime = currentTime;
     const loop = async () => {
       if (recPhase.ref.current === "active") {
-        let currentTime = performance.now() / 1000;
+        const currentTime = performance.now() / 1000;
         const deltaTime = currentTime - lastTime;
         if (!isBreaking.ref.current) {
           if (audioSource.paused) audioSource.resume();
@@ -260,22 +309,31 @@ export const Live = () => {
       <video
         ref={videoRef}
         muted
+        playsInline
         className="cam"
-        style={{ opacity: isBreaking.value ? 0.5 : 0 }}
+        style={{
+          opacity: isBreaking.value ? 0.5 : 0,
+          transform: facingMode === "user" ? "scaleX(-1)" : "none",
+        }}
       />
       <div className="controls">
         {camPhase.value === "ready" && (
           <div>
             <LiveButton
-              icon="video_camera_front"
+              icon="video_camera_back"
               label="Start cam"
-              onTrigger={start}
+              onTrigger={() => start(facingMode)}
             />
           </div>
         )}
         {camPhase.value === "active" && (
           <>
             <div>
+              <LiveButton
+                icon="cameraswitch"
+                label={facingMode === "environment" ? "Front cam" : "Back cam"}
+                onTrigger={flipCamera}
+              />
               <LiveButton
                 icon="wind_power"
                 label="Stretch"
