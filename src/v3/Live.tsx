@@ -111,7 +111,9 @@ export const Live = () => {
     const video = videoRef.current;
 
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: true,
+      video: {
+    facingMode: { ideal: "environment" },
+  },
       audio: true,
     });
     video.srcObject = stream;
